@@ -3,12 +3,7 @@ import { catalogueSchema } from './catalogue.schema.js';
 
 // One immutable, validated catalogue load shared by discovery and preference validation.
 const catalogue = catalogueSchema.parse(
-  JSON.parse(
-    readFileSync(
-      new URL('../../../data/seed/catalog.json', import.meta.url),
-      'utf8',
-    ),
-  ),
+  JSON.parse(readFileSync(new URL('../../../data/seed/catalog.json', import.meta.url), 'utf8')),
 );
 
 function unique(values: string[], label: string) {

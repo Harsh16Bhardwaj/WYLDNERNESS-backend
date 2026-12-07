@@ -12,6 +12,8 @@ import { authRouter } from './modules/auth/auth.routes.js';
 import { usersRouter } from './modules/users/users.routes.js';
 import { trustedOrigin } from './middleware/trusted-origin.js';
 import { catalogueRouter } from './modules/catalogue/catalogue.routes.js';
+import { commerceRouter } from './modules/commerce/commerce.routes.js';
+import { addressesRouter } from './modules/addresses/addresses.routes.js';
 
 const app = express();
 
@@ -60,9 +62,11 @@ app.use('/api/v1', trustedOrigin);
 
 app.use('/api/v1/auth', authRouter);
 
+app.use('/api/v1/users/me/addresses', addressesRouter);
 app.use('/api/v1/users', usersRouter);
 
 app.use('/api/v1', catalogueRouter);
+app.use('/api/v1', commerceRouter);
 
 // Unmatched routes and thrown errors are handled after all feature routers.
 app.use(notFound);

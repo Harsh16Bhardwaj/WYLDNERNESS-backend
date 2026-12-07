@@ -4,13 +4,15 @@ import { z } from 'zod';
 import { env } from '../../config/env.js';
 import { HttpError } from '../../utils/http-error.js';
 import { getAllVariants } from './catalogue.repository.js';
+import { readStore } from '../../repositories/auth.repository.js';
 
 const snapshotSchema = z.object({
   schemaVersion: z.literal(1),
   inventory: z.record(z.string(), z.number().int().nonnegative()),
 });
 
-export async function getCurrentInventory(): Promise<Record<string, number>> {
+// A legacy snapshot is used only until the first atomic purchase initializes inventory.
+export async function readInitialInventory(): Promise<Record<string, number>> {
   const baseline = Object.fromEntries(getAllVariants().map((v) => [v.id, v.availableStock]));
   try {
     const snapshot = snapshotSchema.parse(
@@ -27,4 +29,9 @@ export async function getCurrentInventory(): Promise<Record<string, number>> {
     }
     throw new HttpError(500, 'INVENTORY_ERROR', 'Inventory is temporarily unavailable.');
   }
+}
+
+export async function getCurrentInventory(): Promise<Record<string, number>> {
+  const store = await readStore();
+  return store.inventory ?? readInitialInventory();
 }

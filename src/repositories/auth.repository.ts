@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { HttpError } from '../utils/http-error.js';
 import type { UserRecord, SessionRecord } from '../modules/auth/auth.types.js';
+import { commerceFields, trackingStatuses } from '../modules/commerce/commerce.schema.js';
+import { getAllVariants } from '../modules/catalogue/catalogue.repository.js';
 
 // Disk validation checks shape; incoming preferences also validate catalogue values.
 const storedPreferencesSchema = z.object({
@@ -32,6 +34,7 @@ const userSchema = z.object({
 });
 
 const storeSchema = z.object({
+  ...commerceFields,
   schemaVersion: z.literal(2),
   users: z.array(userSchema),
   sessions: z.array(
@@ -84,6 +87,62 @@ function validateStoreReferences(store: AuthStore) {
   if (duplicateUsers || invalidSessions || invalidResets || duplicateRecoveryHistories) {
     throw new Error('Invalid account/session references.');
   }
+
+  const orderIds = new Set(store.orders.map((order) => order.id));
+  const trackingIds = new Set(store.trackingRecords.map((record) => record.trackingId));
+  const addressIds = new Set(store.addresses.map((address) => address.id));
+  const purchaseKeys = new Set(
+    store.orders.map((order) => `${order.userId}:${order.idempotencyKey}`),
+  );
+
+  if (
+    orderIds.size !== store.orders.length ||
+    trackingIds.size !== store.trackingRecords.length ||
+    addressIds.size !== store.addresses.length ||
+    purchaseKeys.size !== store.orders.length ||
+    store.addresses.some((address) => !userIds.has(address.userId)) ||
+    store.orders.some(
+      (order) =>
+        !userIds.has(order.userId) ||
+        order.shippingAddress.userId !== order.userId ||
+        !trackingIds.has(order.trackingId),
+    ) ||
+    store.couponRedemptions.some(
+      (redemption) =>
+        !store.orders.some(
+          (order) =>
+            order.id === redemption.orderId &&
+            order.userId === redemption.userId &&
+            order.couponCode === redemption.code,
+        ),
+    )
+  ) {
+    throw new Error('Invalid commerce references.');
+  }
+
+  for (const record of store.trackingRecords) {
+    if (
+      !store.orders.some(
+        (order) => order.id === record.orderId && order.trackingId === record.trackingId,
+      ) ||
+      record.status !== trackingStatuses[record.currentStage] ||
+      record.milestones.length !== record.currentStage + 1 ||
+      record.milestones.some((milestone, index) => milestone.status !== trackingStatuses[index]) ||
+      (record.currentStage === 4) !== (record.nextTransitionAt === null)
+    ) {
+      throw new Error('Invalid tracking progression.');
+    }
+  }
+
+  if (store.inventory) {
+    const variants = getAllVariants();
+    if (
+      Object.keys(store.inventory).length !== variants.length ||
+      variants.some((variant) => store.inventory?.[variant.id] === undefined)
+    ) {
+      throw new Error('Invalid inventory references.');
+    }
+  }
 }
 
 const filePath = path.resolve(env.DATA_DIR, 'auth.json');
@@ -124,13 +183,13 @@ export async function readStore(): Promise<AuthStore> {
     return store;
   } catch (error) {
     if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-      return {
+      return storeSchema.parse({
         schemaVersion: 2,
         users: [],
         sessions: [],
         passwordResets: [],
         recoveryRequests: [],
-      };
+      });
     }
     throw new HttpError(500, 'STORAGE_ERROR', 'Account storage could not be read.');
   }
@@ -160,11 +219,11 @@ async function writeStore(store: AuthStore) {
   }
 }
 
-export function mutateStore<T>(mutation: (store: AuthStore) => T): Promise<T> {
+export function mutateStore<T>(mutation: (store: AuthStore) => T | Promise<T>): Promise<T> {
   // Finish each read/change/write before starting the next to prevent lost updates.
   const operation = writeQueue.then(async () => {
     const store = await readStore();
-    const result = mutation(store);
+    const result = await mutation(store);
     await writeStore(store);
     return result;
   });

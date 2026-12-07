@@ -11,6 +11,7 @@ const schema = z.object({
     .min(32, 'Use a random secret of at least 32 characters')
     .refine((value) => !value.startsWith('replace-with-'), 'Generate your own random JWT secret'),
   DATA_DIR: z.string().min(1).default('data/runtime'),
+  DEMO_TRACKING: z.enum(['true', 'false']).optional(),
   RESET_HMAC_SECRET: z
     .string()
     .min(32)

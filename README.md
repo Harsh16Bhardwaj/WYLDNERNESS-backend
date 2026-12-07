@@ -9,7 +9,7 @@ npm run dev
 npm run check
 ```
 
-`GET http://localhost:4000/health` returns `{status:"ok"}`. `npm run check` runs strict typecheck, 62 tests and build; `npm start` runs the compiled server. The local environment is already configured. Use frontend `http://localhost:5173` with its `/api` proxy.
+`GET http://localhost:4000/health` returns `{status:"ok"}`. `npm run check` runs strict typecheck, 76 tests and build; `npm start` runs the compiled server. The local environment is already configured. Use frontend `http://localhost:5173` with its `/api` proxy.
 
 ## Environment
 
@@ -66,10 +66,22 @@ Inventory is read once per catalogue request from optional private `DATA_DIR/inv
 { schemaVersion: 1, inventory: Record<variantId, nonNegativeIntegerStock> }
 ```
 
-A snapshot must contain exactly the known SKU IDs. Malformed snapshots fail closed with `INVENTORY_ERROR`. Absent a snapshot, canonical variant `availableStock` is the local baseline. S02 does not write stock or implement reservations/orders. Future inventory writers must integrate the serialized storage mechanism; never edit the product seed to simulate purchases.
+A snapshot must contain exactly the known SKU IDs. Malformed snapshots fail closed with `INVENTORY_ERROR`. Absent a snapshot, canonical variant `availableStock` is the local baseline. S03 stores mutable inventory together with accounts, addresses, orders, coupon redemptions and tracking in the existing private `auth.json`. A legacy inventory snapshot is used only until the first successful purchase initializes that field. Never edit the product seed to simulate purchases.
 
 Compiled cold-start smoke covers all 24 detail/review endpoints and cross-endpoint pricing. Auth regression tests still use isolated stores/mock mail. No runtime accounts or secrets are exposed through public catalogue endpoints.
 
 ## Repository layout
 
-`src/` contains application code, `tests/` contains every test suite and test configuration, and `data/seed/` contains the two immutable runtime fixtures. Dependencies, build output, private `data/runtime/`, environment files, planning documents and reference collections are ignored by Git. This repository has no runtime dependency on the sibling frontend or the outer workspace.
+`src/` contains application code, `tests/` contains every test suite and test configuration, and `data/seed/` contains the immutable catalogue, review and coupon fixtures. Dependencies, build output, private `data/runtime/`, environment files, planning documents and reference collections are ignored by Git. This repository has no runtime dependency on the sibling frontend or the outer workspace.
+
+## S03 commerce
+
+Public POST routes: `/api/v1/cart/quote`, `/api/v1/coupons/available`, `/api/v1/coupons/validate`. Valid cookies add account-specific coupon eligibility; guests can keep a client-managed bag without a backend cart CRUD API. Delivery is free from ?5,000 merchandise before coupons, otherwise ?99. Coupons use current promotional selling prices. Definitions live in `data/seed/coupons.seed.json`, with an expired and minimum-spend-locked offer for demonstration.
+
+Protected routes: GET/POST `/api/v1/users/me/addresses`, PATCH/DELETE `/api/v1/users/me/addresses/:id`, GET/POST `/api/v1/orders`, GET `/api/v1/orders/:orderId`, GET `/api/v1/tracking/:trackingId`, and POST `/api/v1/tracking/:trackingId/advance`. Ownership is checked on the backend. Address validation supports Indian phone/PIN formats without claiming serviceability.
+
+Quotes include a five-minute server-signed `quoteToken`. Order requests include variant IDs/quantities, owned `addressId`, optional `couponCode`, `paymentMethod: "cod"`, UUID `idempotencyKey` and `quoteToken`. Stock, coupon eligibility and approved pricing are rechecked inside the serialized operation. Order, stock deduction, coupon redemption and initial tracking commit through one atomic runtime-file replacement. Retrying the same purchase key returns the existing order; changing the purchase with that key returns 409. Historical products and address details are snapshots.
+
+Tracking is fictional: Maharashtra distributor ? Delhi transit ? Delhi distributor ? Out for delivery ? Delivered, every 20 seconds. GET reconciles persisted timestamps, including transitions missed while offline. The manual advance POST requires `{ expectedStage }`; stale stages return 409 with the latest state. `DEMO_TRACKING=true` enables the demo control, `false` disables it. If omitted, it is enabled in development/test and disabled in production. No courier, GPS or real payment system is connected.
+
+Latest local checks: strict typecheck, **76 tests across six suites**, and production build passed. Coverage includes ownership, final-unit races, simultaneous idempotent retries, write-failure rollback, coupon eligibility, quote expiry, default addresses and tracking races/catch-up. A real backend process-restart smoke test and deployed persistence verification remain pending. Storage still assumes one Node process and a durable private writable directory.
