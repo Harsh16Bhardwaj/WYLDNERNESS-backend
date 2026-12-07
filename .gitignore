@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.log
+.vercel/
+.DS_Store
+Thumbs.db
+docs/
+references/
+AGENTS.md
+PROJECT_CONTEXT.md
+WYLDERNESS_TECHNICAL_HANDOFF.md
+data/runtime/
