@@ -59,33 +59,18 @@ src/lib/prisma.ts owns one client/pool per process. src/lib/records.ts converts 
 - Tracking: owner lookup -> lock that tracking row -> reconcile persisted timestamps -> optionally advance -> persist. All tracking remains fictional.
 - Recovery: keyed account lock -> resend/attempt/expiry rules -> HMAC record. A successful reset updates the hash, increments tokenVersion, revokes sessions and consumes the reset in one transaction. Failed attempts persist. SMTP happens outside the transaction; failed delivery removes only its own pending reset.
 
-## Verification and test boundaries
+## Verification
 
-Migration, seed, runtime import, builds and TypeScript checks are recorded in the outer workspace docs/PROJECT_STATUS.md. Current local private records were preserved. No deployment is implied by a successful database migration.
-
-Latest backend regression run: **80 tests passed across six suites** after the readability cleanup. Build/typecheck and whitespace checks also passed. The disposable database was removed afterward; normal user/order records and original inventory were preserved.
-
-`npm test` runs the Prisma-backed Vitest regression suites. The runner creates a uniquely named disposable PostgreSQL database, applies migrations/seeds, points the test process at it, then removes that exact database in `finally`, including on a test failure. It requires the configured Neon role's existing CREATE DATABASE permission. Normal account/order data is never used for test fixtures. Tests run serially across files, while individual concurrency cases use independent database transactions.
+Automated regression suites, database test provisioning and manual smoke scripts have been removed at the owner's request. Verification commands check TypeScript and build the application; they do not access or modify the database.
 
 ```powershell
-npm test
 npm run typecheck
 npm run build
-# All three:
+# Both:
 npm run check
 ```
 
-Recovery email is mocked in the regression suite. Stock races, duplicate purchases, competing default addresses and one-time recovery consumption are exercised against PostgreSQL. The rollback case installs a temporary failure trigger inside the disposable database, forces a failure after stock/order writes, then checks that the original database state remains intact. The auth suite reconnects the client to check persisted sessions. No real SMTP delivery or production deployment is part of these tests.
-
-`NODE_ENV=test` requires `TEST_DATABASE_URL` and rejects the normal database. The test setup also requires the runner's disposable database prefix before clearing fixtures. The original JSON-file assertions have been replaced with database assertions; the immutable catalogue checksum check remains.
-
-For reading the code, start at a route and follow its service or named repository function. Coupon history and eligibility live together in `modules/coupons/coupons.service.ts`. Catalogue filtering/grouping uses ordinary loops; order response fields are listed explicitly so private ownership/retry fields cannot accidentally reach the client. Short comments explain transaction locks, recovery attempt persistence and PATCH defaults. Formatted calls and blank lines separate each operation from its checks.
-
-An intentional manual migration smoke script lives in tests/manual/database-smoke.ts. It uses the local API, temporary demo accounts/orders, mocked-by-insertion recovery verification (no email), and restores its own purchased stock/removes its own records afterward. Run it only when that mutation/cleanup is intended:
-
-~~~powershell
-npx tsx tests/manual/database-smoke.ts
-~~~
+For reading the code, start at a route and follow its service or named repository function. Coupon history and eligibility live together in `modules/coupons/coupons.service.ts`. Order response fields are listed explicitly so private ownership/retry fields cannot accidentally reach the client.
 
 Production hosting, same-origin API routing and environment secrets are now configured as described below. IP rate limits remain process-local.
 
