@@ -87,4 +87,16 @@ An intentional manual migration smoke script lives in tests/manual/database-smok
 npx tsx tests/manual/database-smoke.ts
 ~~~
 
-Production still needs configured backend hosting, same-origin API/cookie routing, environment secrets and a deployed end-to-end check. IP rate limits remain process-local. Neon resolves durable account/order storage; it does not by itself deploy the app or make rate limits shared.
+Production hosting, same-origin API routing and environment secrets are now configured as described below. IP rate limits remain process-local.
+
+## Production deployment
+
+Live API health: https://wylderness-backend.vercel.app/health
+
+Vercel project: wylderness-backend. The project uses the native Express framework with the existing default app export in src/app.ts; server.ts remains the local listener. Deploy from this repository with vercel deploy --prod. Installation explicitly includes development dependencies needed during compilation, and Prisma Client is generated before the TypeScript build. The explicit node_modules/@types root lets the Vercel TypeScript 7 compiler find Node types from its temporary compilation directory.
+
+Production environment is stored privately in Vercel: NODE_ENV=production, FRONTEND_ORIGIN=https://wylderness-frontend.vercel.app, DATABASE_URL, DIRECT_URL, JWT_SECRET, RESET_HMAC_SECRET, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, EMAIL_FROM and DEMO_TRACKING=true. The database and sender values were taken from the existing ignored local environment; they are never copied into source. The frontend forwards /api requests here and preserves its own browser origin. Vercel proxy trust is enabled only when VERCEL=1. Cookies retain Secure, HTTP-only and SameSite=Lax settings.
+
+Neon already has the approved schema/catalogue/data. Deployment builds deliberately do not run migrations, seed or the one-time runtime importer. For future schema changes, review and apply migrations deliberately before deploying dependent code. The .vercelignore file excludes private local environment/runtime files and generated output from uploads.
+
+The deployed purchase/account smoke check passed auth/session/profile/preferences, address creation/editing, coupons, quote and COD purchase, idempotent retry, ownership, inventory, tracking and recovery-code verification. It removed its temporary accounts/orders and restored its purchased stock afterward. It sent no real email, so SMTP delivery remains unverified. IP limit counters remain per server instance; database recovery limits and commerce locks remain shared. Production is configured; separate preview environments and automatic Git deployments have not been configured.

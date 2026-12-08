@@ -96,14 +96,10 @@ describe('catalogue API', () => {
       ).toBeGreaterThan(0);
     },
   );
-  it('handles exact SKUs independently and retains the selected variant restriction', async () => {
-    const result = (await list('?q=wyld-01-lic-l').expect(200)).body.data;
-    expect(result.totalItems).toBe(1);
-    expect(result.items[0].matchingVariantIds).toEqual(['wyld-01-lichen-l']);
-    expect(
-      (await list('?q=WYLD-01-LIC-L&color=obsidian').expect(200)).body.data.totalItems,
-    ).toBe(0);
-    expect((await list('?q=WYLD-01-ZZZ-L').expect(200)).body.data.totalItems).toBe(0);
+  it('does not expose internal SKUs through public search', async () => {
+    for (const q of ['wyld-01-lic-l', 'WYLD-01-LIC-L', 'wyld 01 lic']) {
+      expect((await list(`?q=${encodeURIComponent(q)}`).expect(200)).body.data.totalItems).toBe(0);
+    }
   });
   it('supports empty/literal queries and honest empty results', async () => {
     expect((await list('?q=').expect(200)).body.data.totalItems).toBe(24);

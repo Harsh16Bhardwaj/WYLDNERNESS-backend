@@ -1,0 +1,11 @@
+.git/
+.vercel/
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+*.log
+*.tsbuildinfo
+data/runtime/
+src/generated/

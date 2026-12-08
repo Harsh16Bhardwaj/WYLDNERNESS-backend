@@ -33,15 +33,6 @@ export async function getProducts(query: ProductQuery) {
   const inventory = await getCurrentInventory();
   const search = query.q ?? '';
   const tokens = normalizeSearch(search).split(/\s+/).filter(Boolean);
-  const looksLikeSku = /^WYLD-\d+-[A-Z0-9]+-[A-Z0-9-]+$/i.test(search);
-  const exactVariant = looksLikeSku
-    ? getAllVariants().find((variant) => variant.sku.toUpperCase() === search.toUpperCase())
-    : undefined;
-
-  if (looksLikeSku && !exactVariant) {
-    return { items: [], totalItems: 0 };
-  }
-
   const category = query.category ? getCategoryBySlug(query.category) : null;
   const items = [];
 
@@ -49,10 +40,10 @@ export async function getProducts(query: ProductQuery) {
     if (product.status !== 'active') {
       continue;
     }
-    if (exactVariant && exactVariant.productId !== product.id) {
-      continue;
-    }
-    if (!exactVariant && tokens.some((token) => !product.searchText.includes(token))) {
+    // SKUs are internal identifiers, so the trailing SKU list is excluded from public search.
+    const publicSearchText = product.searchText.split(' skus ')[0]!;
+
+    if (tokens.some((token) => !publicSearchText.includes(token))) {
       continue;
     }
     if (query.collectionGroup && product.collectionGroup !== query.collectionGroup) {
@@ -74,10 +65,9 @@ export async function getProducts(query: ProductQuery) {
     }
 
     // All selected filters must match the same size/colour variant.
-    const matchingVariants = effectiveVariants(product, inventory).filter((variant) => {
-      const matchesSku = !exactVariant || variant.id === exactVariant.id;
-      return matchesSku && matchesVariant(variant, query);
-    });
+    const matchingVariants = effectiveVariants(product, inventory).filter((variant) =>
+      matchesVariant(variant, query),
+    );
 
     if (matchingVariants.length) {
       items.push(toProductSummary(product, matchingVariants));

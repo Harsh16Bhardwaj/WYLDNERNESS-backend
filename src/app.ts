@@ -19,6 +19,11 @@ const app = express();
 
 app.disable('x-powered-by');
 
+// Vercel supplies the client IP through its trusted reverse proxy.
+if (process.env.VERCEL === '1') {
+  app.set('trust proxy', 1);
+}
+
 app.set('query parser', 'simple');
 
 app.use(helmet());
