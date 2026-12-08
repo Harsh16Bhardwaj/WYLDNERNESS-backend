@@ -12,7 +12,7 @@ declare global {
   }
 }
 
-export const authenticate: RequestHandler = async (req, _res, next) => {
+export const authenticate: RequestHandler = async (req, res, next) => {
   const token: unknown = req.cookies?.wylderness_session;
   const payload = typeof token === 'string' ? verifyToken(token) : null;
   const user = payload
@@ -26,7 +26,7 @@ export const authenticate: RequestHandler = async (req, _res, next) => {
 };
 
 // Guests can quote a bag. A valid cookie adds account-specific offer eligibility.
-export const optionalAuthenticate: RequestHandler = async (req, _res, next) => {
+export const optionalAuthenticate: RequestHandler = async (req, res, next) => {
   const token: unknown = req.cookies?.wylderness_session;
   const payload = typeof token === 'string' ? verifyToken(token) : null;
   const user = payload

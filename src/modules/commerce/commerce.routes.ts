@@ -1,39 +1,43 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { authenticate, optionalAuthenticate } from '../../middleware/authenticate.js';
-import { readStore } from '../../repositories/auth.repository.js';
+import { prisma } from '../../lib/prisma.js';
 import { cartRequestSchema, orderRequestSchema } from './commerce.schema.js';
-import { readInitialInventory } from '../catalogue/inventory.js';
+import { getCurrentInventory } from '../catalogue/inventory.js';
 import { buildCartQuote } from '../cart/cart.service.js';
-import { availableCoupons, evaluateCoupon } from '../coupons/coupons.service.js';
+import {
+  availableCoupons,
+  evaluateCoupon,
+  getCouponHistory,
+} from '../coupons/coupons.service.js';
 import { createOrder, listOrders, getOrder } from '../orders/orders.service.js';
 import { getTracking } from '../tracking/tracking.service.js';
 
 export const commerceRouter = Router();
-commerceRouter.use((_req, res, next) => {
+commerceRouter.use((req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
 });
 
 commerceRouter.post('/cart/quote', optionalAuthenticate, async (req, res) => {
   const input = cartRequestSchema.parse(req.body);
-  const store = await readStore();
-  const inventory = store.inventory ?? (await readInitialInventory());
-  res.json({ data: buildCartQuote(input, store, inventory, req.user?.id) });
+  const couponHistory = await getCouponHistory(prisma, req.user?.id);
+  const inventory = await getCurrentInventory();
+  res.json({ data: buildCartQuote(input, couponHistory, inventory, req.user?.id) });
 });
 
 commerceRouter.post('/coupons/available', optionalAuthenticate, async (req, res) => {
   const input = cartRequestSchema.parse(req.body);
-  const store = await readStore();
+  const couponHistory = await getCouponHistory(prisma, req.user?.id);
   const quote = buildCartQuote(
     { items: input.items },
-    store,
-    store.inventory ?? (await readInitialInventory()),
+    couponHistory,
+    await getCurrentInventory(),
     req.user?.id,
   );
   res.json({
     data: {
-      ...availableCoupons(quote.items, store, req.user?.id),
+      ...availableCoupons(quote.items, couponHistory, req.user?.id),
       cartIssues: quote.issues,
     },
   });
@@ -43,16 +47,16 @@ commerceRouter.post('/coupons/validate', optionalAuthenticate, async (req, res) 
   const input = cartRequestSchema
     .extend({ couponCode: z.string().trim().toUpperCase().min(1).max(40) })
     .parse(req.body);
-  const store = await readStore();
+  const couponHistory = await getCouponHistory(prisma, req.user?.id);
   const quote = buildCartQuote(
     { items: input.items },
-    store,
-    store.inventory ?? (await readInitialInventory()),
+    couponHistory,
+    await getCurrentInventory(),
     req.user?.id,
   );
   res.json({
     data: {
-      ...evaluateCoupon(input.couponCode, quote.items, store, req.user?.id),
+      ...evaluateCoupon(input.couponCode, quote.items, couponHistory, req.user?.id),
       cartIssues: quote.issues,
     },
   });

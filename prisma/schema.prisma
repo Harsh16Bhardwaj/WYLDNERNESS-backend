@@ -1,0 +1,187 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model CatalogMetadata {
+  id   String @id
+  data Json
+}
+
+model Category {
+  id       String    @id
+  slug     String    @unique
+  data     Json
+  products Product[]
+}
+
+model Product {
+  id         String    @id
+  slug       String    @unique
+  name       String
+  categoryId String
+  data       Json
+  category   Category  @relation(fields: [categoryId], references: [id])
+  variants   Variant[]
+  assets     Asset[]
+  reviews    Review[]
+}
+
+model Variant {
+  id        String     @id
+  sku       String     @unique
+  productId String
+  data      Json
+  product   Product    @relation(fields: [productId], references: [id])
+  inventory Inventory?
+
+  @@index([productId])
+}
+
+model Asset {
+  id        String  @id
+  productId String
+  data      Json
+  product   Product @relation(fields: [productId], references: [id])
+
+  @@index([productId])
+}
+
+model Inventory {
+  variantId String  @id
+  quantity  Int
+  variant   Variant @relation(fields: [variantId], references: [id])
+}
+
+model Coupon {
+  id          String             @id
+  code        String             @unique
+  data        Json
+  redemptions CouponRedemption[]
+}
+
+model Review {
+  id        String  @id
+  productId String
+  data      Json
+  product   Product @relation(fields: [productId], references: [id])
+
+  @@index([productId])
+}
+
+model User {
+  id               String   @id @db.Uuid
+  email            String   @unique
+  firstName        String
+  lastName         String
+  name             String
+  passwordHash     String?
+  googleId         String?
+  preferences      Json?
+  onboardingStatus String   @default("pending")
+  tokenVersion     Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  sessions         Session[]
+  passwordReset    PasswordReset?
+  addresses        Address[]
+  orders           Order[]
+  redemptions      CouponRedemption[]
+}
+
+model Session {
+  id        String   @id @db.Uuid
+  userId    String   @db.Uuid
+  expiresAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model PasswordReset {
+  id        String   @id @db.Uuid
+  userId    String   @unique @db.Uuid
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int      @default(0)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model RecoveryRequest {
+  key        String @id
+  timestamps Json
+}
+
+model Address {
+  id           String  @id @db.Uuid
+  userId       String  @db.Uuid
+  label        String
+  fullName     String
+  phone        String
+  addressLine1 String
+  addressLine2 String  @default("")
+  landmark     String  @default("")
+  city         String
+  state        String
+  postalCode   String
+  country      String  @default("IN")
+  isDefault    Boolean @default(false)
+  user         User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Order {
+  id                   String   @id
+  trackingId           String   @unique
+  userId               String   @db.Uuid
+  items                Json
+  shippingAddress      Json
+  originalTotalMinor   Int
+  subtotalMinor        Int
+  productSavingsMinor  Int
+  couponSavingsMinor   Int
+  deliveryChargeMinor  Int
+  totalSavingsMinor    Int
+  payableMinor         Int
+  couponCode           String?
+  paymentMethod        String   @default("cod")
+  paymentStatus        String   @default("pending")
+  idempotencyKey       String   @db.Uuid
+  requestFingerprint   String
+  placedAt             DateTime @default(now())
+  user                 User     @relation(fields: [userId], references: [id])
+  tracking             TrackingRecord?
+  redemption           CouponRedemption?
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, placedAt])
+}
+
+model TrackingRecord {
+  trackingId       String    @id
+  orderId          String    @unique
+  currentStage     Int       @default(0)
+  status           String
+  nextTransitionAt DateTime?
+  updatedAt        DateTime
+  milestones       Json
+  order            Order     @relation(fields: [orderId], references: [id])
+}
+
+model CouponRedemption {
+  orderId    String   @id
+  userId     String   @db.Uuid
+  code       String
+  redeemedAt DateTime @default(now())
+  order      Order    @relation(fields: [orderId], references: [id])
+  user       User     @relation(fields: [userId], references: [id])
+  coupon     Coupon   @relation(fields: [code], references: [code])
+
+  @@index([code, userId])
+}

@@ -1,87 +1,90 @@
 # WYLDERNESS API
 
-Node 22, Express 5 and strict TypeScript. The frontend is a separate sibling repository; run backend commands here.
+Express, TypeScript, Prisma 7 and Neon PostgreSQL. The frontend remains a separate sibling repository. API paths, cookie authentication and public response shapes are unchanged.
+
+## Local setup
+
+Requires Node.js 22.12 or newer. Configure an ignored .env from .env.example, preserving existing signing and recovery secrets when migrating accounts.
+
+~~~powershell
+npm ci
+npm run db:generate
+npm run db:migrate
+npm run db:seed
+# Once only, if importing the existing local accounts/orders:
+npm run db:import
+npm run dev
+~~~
+
+Default API: http://localhost:4000/health. Frontend defaults to http://localhost:5173. The current shared-computer session uses backend 4001/frontend 5174 to avoid other projects; FRONTEND_ORIGIN must match the frontend origin exactly.
+
+## Database configuration and commands
+
+- DATABASE_URL: private pooled Neon connection for application traffic. TLS certificate verification is enabled.
+- DIRECT_URL: direct connection to the same Neon database for migrations. Prisma generation itself does not require a live database.
+- JWT_SECRET: existing random signing key, at least 32 characters. Preserve it to keep imported sessions valid.
+- RESET_HMAC_SECRET: independent recovery key; preserve it to validate imported recovery records. Existing domain-separated JWT-key fallback is retained.
+- FRONTEND_ORIGIN, PORT, NODE_ENV: browser origin and local server settings. Production requires the exact trusted origin.
+- SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, EMAIL_FROM: existing recovery-email transport. Never commit configured credentials.
+- DEMO_TRACKING: explicit demo control; defaults on in development and off in production.
+- DATA_DIR: used by the one-time local runtime importer only. The running app does not read/write account or inventory JSON files.
+
+~~~powershell
+npm run db:migrate   # Apply reviewed, committed migrations; never resets the database
+npm run db:seed      # Insert missing catalogue/coupon/sample-review rows
+npm run db:import    # One-time local private-data import; refuses a merge into live users/orders
+npm run build
+npm start
+~~~
+
+Do not run reset commands on shared/live data. Seeds use insert-if-missing and never reset purchased inventory. The import records a completion marker, preserves IDs/password hashes, and leaves the original ignored runtime files intact. The supplied reference collection and seed files remain unchanged.
+
+## Data layout
+
+prisma/schema.prisma defines catalogue metadata, categories, products, variants, assets, inventory, coupons, sample reviews, users, sessions, password resets, recovery request history, addresses, orders, coupon redemptions and tracking.
+
+Catalogue identity/relationships are columns with primary/unique/foreign-key constraints. Detailed immutable catalogue fields retain their validated original JSON shape per record; image URLs and metadata are preserved. Purchase items and delivery addresses are JSON snapshots so later profile/address changes do not rewrite historical orders.
+
+Catalogue, coupon definitions and sample reviews load from Neon once per process and remain immutable until restart. Mutable stock and private records are queried from Neon. There is no writable file-store fallback or browser access to the database.
+
+src/lib/prisma.ts owns one client/pool per process. src/lib/records.ts converts database dates/JSON to the existing API types. Routes/services use ordinary Prisma calls. Existing auth repository functions remain small named operations; the former whole-store read/mutate API has been removed.
+
+## Request flow
+
+- Auth: routes/controller -> auth service -> named Prisma account/session operations. bcrypt hashes, HTTP-only cookies, JWT/session/version checks and generic login errors remain.
+- Profile/preferences: authenticated route -> Zod -> Prisma update -> sanitized public user.
+- Addresses: authenticated route -> Prisma transaction; account-row lock serializes default-address changes. A partial unique index also permits at most one default per account.
+- Cart/coupons: API product/stock data plus coupon-use context -> existing pricing functions -> signed five-minute quote. Client prices remain untrusted.
+- Checkout: authenticate -> validate -> transaction -> database checkout lock -> idempotency lookup -> owned address -> stock/coupon/quote revalidation -> stock deductions + order + tracking + redemption. Any failure rolls everything back. The lock spans database clients/server instances, replacing the old single-process file queue; it intentionally serializes checkouts for this small store.
+- Tracking: owner lookup -> lock that tracking row -> reconcile persisted timestamps -> optionally advance -> persist. All tracking remains fictional.
+- Recovery: keyed account lock -> resend/attempt/expiry rules -> HMAC record. A successful reset updates the hash, increments tokenVersion, revokes sessions and consumes the reset in one transaction. Failed attempts persist. SMTP happens outside the transaction; failed delivery removes only its own pending reset.
+
+## Verification and test boundaries
+
+Migration, seed, runtime import, builds and TypeScript checks are recorded in the outer workspace docs/PROJECT_STATUS.md. Current local private records were preserved. No deployment is implied by a successful database migration.
+
+Latest backend regression run: **80 tests passed across six suites** after the readability cleanup. Build/typecheck and whitespace checks also passed. The disposable database was removed afterward; normal user/order records and original inventory were preserved.
+
+`npm test` runs the Prisma-backed Vitest regression suites. The runner creates a uniquely named disposable PostgreSQL database, applies migrations/seeds, points the test process at it, then removes that exact database in `finally`, including on a test failure. It requires the configured Neon role's existing CREATE DATABASE permission. Normal account/order data is never used for test fixtures. Tests run serially across files, while individual concurrency cases use independent database transactions.
 
 ```powershell
-npm ci
-# Fresh checkout only: copy .env.example to .env, then replace secret/mail placeholders.
-npm run dev
+npm test
+npm run typecheck
+npm run build
+# All three:
 npm run check
 ```
 
-`GET http://localhost:4000/health` returns `{status:"ok"}`. `npm run check` runs strict typecheck, 76 tests and build; `npm start` runs the compiled server. The local environment is already configured. Use frontend `http://localhost:5173` with its `/api` proxy.
+Recovery email is mocked in the regression suite. Stock races, duplicate purchases, competing default addresses and one-time recovery consumption are exercised against PostgreSQL. The rollback case installs a temporary failure trigger inside the disposable database, forces a failure after stock/order writes, then checks that the original database state remains intact. The auth suite reconnects the client to check persisted sessions. No real SMTP delivery or production deployment is part of these tests.
 
-## Environment
+`NODE_ENV=test` requires `TEST_DATABASE_URL` and rejects the normal database. The test setup also requires the runner's disposable database prefix before clearing fixtures. The original JSON-file assertions have been replaced with database assertions; the immutable catalogue checksum check remains.
 
-- `JWT_SECRET`: random secret, at least 32 characters; example placeholder is rejected.
-- `RESET_HMAC_SECRET`: independent random secret for recovery-code/account-key HMACs. If absent, a domain-separated HMAC uses the JWT key; configure an independent key for real operation.
-- `DATA_DIR`: private writable runtime directory; default `data/runtime` relative to backend working directory.
-- `FRONTEND_ORIGIN`: exact trusted HTTP(S) origin, no trailing slash; production requires it explicitly.
-- `SMTP_HOST`, `SMTP_PORT` (465 TLS, other ports require STARTTLS), `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM`: real authorized sender/SMTP configuration. Recovery fails explicitly if missing or delivery fails. No production mock delivery.
-- `NODE_ENV`, `PORT`: normal server configuration.
+For reading the code, start at a route and follow its service or named repository function. Coupon history and eligibility live together in `modules/coupons/coupons.service.ts`. Catalogue filtering/grouping uses ordinary loops; order response fields are listed explicitly so private ownership/retry fields cannot accidentally reach the client. Short comments explain transaction locks, recovery attempt persistence and PATCH defaults. Formatted calls and blank lines separate each operation from its checks.
 
-Generate each signing/HMAC secret independently with `node -e "console.log(require('node:crypto').randomBytes(48).toString('hex'))"`. Keep all secrets only in backend environment; `.env.example` is documentation, not usable credentials.
+An intentional manual migration smoke script lives in tests/manual/database-smoke.ts. It uses the local API, temporary demo accounts/orders, mocked-by-insertion recovery verification (no email), and restores its own purchased stock/removes its own records afterward. Run it only when that mutation/cleanup is intended:
 
-## Modules and routes
+~~~powershell
+npx tsx tests/manual/database-smoke.ts
+~~~
 
-`src/app.ts` exports Express for tests/Vercel; `server.ts` owns local startup/shutdown. `modules/auth` contains request schemas, controllers, session service and recovery service; `modules/users` validates/preferences routes; `repositories/auth.repository.ts` serializes private local JSON persistence; `services/email.service.ts` sends email; `middleware/authenticate.ts` verifies token/session/version. The route files define the endpoints listed below.
-
-For review, follow `auth.routes.ts` → `auth.controller.ts` → `auth.service.ts` (or `recovery.service.ts`) → `auth.repository.ts`. Routes choose the handler and rate limit, controllers read input and send responses, services perform account/recovery operations, and the repository reads/writes private records. Smaller modules keep short handlers in their route files instead of adding unnecessary layers.
-
-Auth has six endpoints: register, login, logout, current session (`me`), request recovery (`forgot-password`), and apply recovery (`reset-password`). Requesting a code and using it are separate operations. A `*.test.ts` file is a test suite, not an endpoint.
-
-All backend test suites and test configuration live in `tests/`, mirroring source modules. `tests/vitest.config.ts` discovers only `tests/**/*.test.ts`; `tests/tsconfig.json` typechecks source and tests. Production compilation includes only `src/`. Run `npm test` for the existing suites or `npm run check` for typecheck, tests and build. Tests use temporary private data and mocked recovery email.
-
-Zod validates request/file shapes at entry points. Catalogue price-range/category checks and stored account/session relationships use ordinary TypeScript after parsing. Required security and data-integrity checks remain; custom Zod callbacks are reserved for simple checks such as matching passwords and the bcrypt byte limit.
-
-Registration uses first/last name, email, password and confirmation; it creates an authenticated session immediately. Public profile includes first/last name, derived `name`, email, preferences, onboarding status, ID and created time. No hashes, JWTs, recovery/security fields are returned. Login errors are generic; duplicate signup is explicit.
-
-Passwords: bcrypt cost 12, minimum 8 characters, maximum 72 UTF-8 bytes without silent truncation or password trimming. JWT: HS256, explicit issuer/audience, 24-hour expiry, user subject, session ID and token version. Cookie: HTTP-only, host-only, SameSite=Lax, Secure in production. Logout revokes one session. Recovery increments version and removes all sessions.
-
-Recovery code: crypto randomness, six digits, HMAC bound to purpose/user, 10-minute expiry, 60-second resend cooldown, five attempts/code, five code requests/account/hour, IP limit. Unknown emails and suppressed resends get the same generic response. SMTP configuration/delivery failure is an operational 503, not a fabricated success. Failed delivery removes that exact pending code. Password replacement/code consumption/session revocation are one serialized operation. No codes in URLs, responses or logs.
-
-Onboarding preferences are optional. Backend validates exact values from immutable product personalization metadata and collection groups; experience is a separate customer attribute. Saving completes onboarding. Skipping preserves any stored interests. No recommendation engine.
-
-## Persistence and security limits
-
-Local store is ignored `data/runtime/auth.json`, schema version 2. It stores users/hashes, sessions, recovery HMAC records and HMAC-keyed request histories. V1 migration preserves old account IDs/hashes/sessions. Do not delete the file to handle schema problems: malformed state fails visibly.
-
-Writes serialize checks/mutations, fsync a private same-directory temporary file and atomically rename it. This protects a single local process; it is not distributed storage or a power-loss durability claim. Runtime catalogue: `data/seed/catalog.json`, an unchanged copy of the supplied v2.1.0 catalogue. It is the only runtime product seed; do not edit it to simulate inventory changes.
-
-Helmet, private response headers, exact credentialed CORS, trusted mutation Origin, JSON-only writes, 100 KB strict body limit and safe logging are enabled. Register/login: shared 20 attempts/IP/15min; recovery: shared 30 requests/IP/15min. In-memory IP limits are process-local. Proxy trust stays disabled pending verified deployment topology. Auth and recovery integration tests use temporary stores and mocked email delivery.
-
-Vercel hosting is selected, but private persistent storage remains deferred. Repository access refuses Vercel function-local storage with `STORAGE_NOT_CONFIGURED`. Configure durable non-database storage, safe concurrency, same-origin API routing/cookies and provider/shared rate limits before deployed acceptance. No real database, OAuth, authenticated password-change flow, admin or recommendation system has been added.
-
-## S02 catalogue discovery
-
-Five public GET routes: `/api/v1/navigation`, `/categories`, `/products`, `/products/:slug`, `/products/:slug/reviews`. Existing success envelope is `{ data: payload }`; listing payload is `{ items, totalItems }` and reviews payload `{ reviews, summary }`. Invalid queries return standard 400 errors; unknown products return 404. No backend sorting/pagination.
-
-`modules/catalogue` parses/validates and freezes `data/seed/catalog.json` once. Repository functions resolve canonical relationships; ordinary service/mapping functions own search, same-SKU filters and lightweight responses. Preference validation reuses this catalogue load. The unchanged catalogue is included in this repository, so the backend runs independently of the original reference collection. `modules/reviews` validates `data/seed/reviews.seed.json` separately; 108 fictional sample reviews, aggregation only, no submission endpoint. Both seed files must remain alongside the compiled backend.
-
-All effective prices use `pricing.ts`: deterministic 10/12/15% discount per product, integer paise, seed variant price as reference. Archive badge remains a curated filter, not a second discount. Listing summaries retain matching variants so price, stock, image and colour agree.
-
-Inventory is read once per catalogue request from optional private `DATA_DIR/inventory.json`:
-
-```ts
-{ schemaVersion: 1, inventory: Record<variantId, nonNegativeIntegerStock> }
-```
-
-A snapshot must contain exactly the known SKU IDs. Malformed snapshots fail closed with `INVENTORY_ERROR`. Absent a snapshot, canonical variant `availableStock` is the local baseline. S03 stores mutable inventory together with accounts, addresses, orders, coupon redemptions and tracking in the existing private `auth.json`. A legacy inventory snapshot is used only until the first successful purchase initializes that field. Never edit the product seed to simulate purchases.
-
-Compiled cold-start smoke covers all 24 detail/review endpoints and cross-endpoint pricing. Auth regression tests still use isolated stores/mock mail. No runtime accounts or secrets are exposed through public catalogue endpoints.
-
-## Repository layout
-
-`src/` contains application code, `tests/` contains every test suite and test configuration, and `data/seed/` contains the immutable catalogue, review and coupon fixtures. Dependencies, build output, private `data/runtime/`, environment files, planning documents and reference collections are ignored by Git. This repository has no runtime dependency on the sibling frontend or the outer workspace.
-
-## S03 commerce
-
-Public POST routes: `/api/v1/cart/quote`, `/api/v1/coupons/available`, `/api/v1/coupons/validate`. Valid cookies add account-specific coupon eligibility; guests can keep a client-managed bag without a backend cart CRUD API. Delivery is free from ?5,000 merchandise before coupons, otherwise ?99. Coupons use current promotional selling prices. Definitions live in `data/seed/coupons.seed.json`, with an expired and minimum-spend-locked offer for demonstration.
-
-Protected routes: GET/POST `/api/v1/users/me/addresses`, PATCH/DELETE `/api/v1/users/me/addresses/:id`, GET/POST `/api/v1/orders`, GET `/api/v1/orders/:orderId`, GET `/api/v1/tracking/:trackingId`, and POST `/api/v1/tracking/:trackingId/advance`. Ownership is checked on the backend. Address validation supports Indian phone/PIN formats without claiming serviceability.
-
-Quotes include a five-minute server-signed `quoteToken`. Order requests include variant IDs/quantities, owned `addressId`, optional `couponCode`, `paymentMethod: "cod"`, UUID `idempotencyKey` and `quoteToken`. Stock, coupon eligibility and approved pricing are rechecked inside the serialized operation. Order, stock deduction, coupon redemption and initial tracking commit through one atomic runtime-file replacement. Retrying the same purchase key returns the existing order; changing the purchase with that key returns 409. Historical products and address details are snapshots.
-
-Tracking is fictional: Maharashtra distributor ? Delhi transit ? Delhi distributor ? Out for delivery ? Delivered, every 20 seconds. GET reconciles persisted timestamps, including transitions missed while offline. The manual advance POST requires `{ expectedStage }`; stale stages return 409 with the latest state. `DEMO_TRACKING=true` enables the demo control, `false` disables it. If omitted, it is enabled in development/test and disabled in production. No courier, GPS or real payment system is connected.
-
-Latest local checks: strict typecheck, **76 tests across six suites**, and production build passed. Coverage includes ownership, final-unit races, simultaneous idempotent retries, write-failure rollback, coupon eligibility, quote expiry, default addresses and tracking races/catch-up. A real backend process-restart smoke test and deployed persistence verification remain pending. Storage still assumes one Node process and a durable private writable directory.
+Production still needs configured backend hosting, same-origin API/cookie routing, environment secrets and a deployed end-to-end check. IP rate limits remain process-local. Neon resolves durable account/order storage; it does not by itself deploy the app or make rate limits shared.

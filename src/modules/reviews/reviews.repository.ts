@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { prisma } from '../../lib/prisma.js';
 import { z } from 'zod';
 import { getProductById } from '../catalogue/catalogue.repository.js';
 
@@ -16,11 +16,7 @@ const schema = z.object({
 
 const reviews = z
   .array(schema)
-  .parse(
-    JSON.parse(
-      readFileSync(new URL('../../../data/seed/reviews.seed.json', import.meta.url), 'utf8'),
-    ),
-  );
+  .parse((await prisma.review.findMany({ orderBy: { id: 'asc' } })).map((row) => row.data));
 
 if (
   new Set(reviews.map((review) => review.id)).size !== reviews.length ||
@@ -47,6 +43,7 @@ export function summarizeReviews(
   for (const review of records) {
     distribution[review.rating] = (distribution[review.rating] ?? 0) + 1;
   }
+
   return {
     average: records.length
       ? Math.round(

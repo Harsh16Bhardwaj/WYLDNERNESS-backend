@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { prisma } from '../../lib/prisma.js';
 import { z } from 'zod';
 
 const couponSchema = z.object({
@@ -22,11 +22,7 @@ const couponSchema = z.object({
 export type Coupon = z.infer<typeof couponSchema>;
 export const coupons = z
   .array(couponSchema)
-  .parse(
-    JSON.parse(
-      readFileSync(new URL('../../../data/seed/coupons.seed.json', import.meta.url), 'utf8'),
-    ),
-  );
+  .parse((await prisma.coupon.findMany({ orderBy: { id: 'asc' } })).map((row) => row.data));
 
 if (new Set(coupons.map((coupon) => coupon.code)).size !== coupons.length) {
   throw new Error('Duplicate coupon codes.');

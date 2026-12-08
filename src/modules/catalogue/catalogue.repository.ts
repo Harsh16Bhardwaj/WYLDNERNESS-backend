@@ -1,10 +1,22 @@
-import { readFileSync } from 'node:fs';
+import { prisma } from '../../lib/prisma.js';
 import { catalogueSchema } from './catalogue.schema.js';
 
-// One immutable, validated catalogue load shared by discovery and preference validation.
-const catalogue = catalogueSchema.parse(
-  JSON.parse(readFileSync(new URL('../../../data/seed/catalog.json', import.meta.url), 'utf8')),
-);
+// Catalogue content is immutable at runtime. Load Neon rows once per process.
+const [metadata, productRows, variantRows, categoryRows, assetRows] = await Promise.all([
+  prisma.catalogMetadata.findUniqueOrThrow({ where: { id: 'catalogue' } }),
+  prisma.product.findMany({ orderBy: { id: 'asc' } }),
+  prisma.variant.findMany({ orderBy: { id: 'asc' } }),
+  prisma.category.findMany({ orderBy: { id: 'asc' } }),
+  prisma.asset.findMany({ orderBy: { id: 'asc' } }),
+]);
+
+const catalogue = catalogueSchema.parse({
+  ...(metadata.data as object),
+  products: productRows.map((row) => row.data),
+  variants: variantRows.map((row) => row.data),
+  categories: categoryRows.map((row) => row.data),
+  assets: assetRows.map((row) => row.data),
+});
 
 function unique(values: string[], label: string) {
   if (new Set(values).size !== values.length) {

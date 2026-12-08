@@ -105,6 +105,7 @@ export function verifyToken(token: string) {
       ...tokenOptions,
       algorithms: ['HS256'],
     });
+
     if (
       typeof payload === 'string' ||
       typeof payload.sub !== 'string' ||
@@ -116,6 +117,7 @@ export function verifyToken(token: string) {
     if (typeof version !== 'number' || !Number.isInteger(version)) {
       return null;
     }
+
     return {
       userId: payload.sub,
       sessionId: payload.jti,

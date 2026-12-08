@@ -9,8 +9,12 @@ const schema = z.object({
   JWT_SECRET: z
     .string()
     .min(32, 'Use a random secret of at least 32 characters')
-    .refine((value) => !value.startsWith('replace-with-'), 'Generate your own random JWT secret'),
+    .refine(
+      (value) => !value.startsWith('replace-with-'),
+      'Generate your own random JWT secret',
+    ),
   DATA_DIR: z.string().min(1).default('data/runtime'),
+  DATABASE_URL: z.string().min(1, 'Configure the Neon database connection'),
   DEMO_TRACKING: z.enum(['true', 'false']).optional(),
   RESET_HMAC_SECRET: z
     .string()
@@ -36,7 +40,9 @@ const result = schema.safeParse({
 });
 
 if (!result.success) {
-  const fields = result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`);
+  const fields = result.error.issues.map(
+    (issue) => `${issue.path.join('.')}: ${issue.message}`,
+  );
   throw new Error(`Invalid server configuration: ${fields.join('; ')}`);
 }
 

@@ -1,11 +1,9 @@
+import { readDatabaseSnapshot } from '../../helpers/database.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import request from 'supertest';
 import type { Express } from 'express';
 
-const mail = vi.hoisted(() => ({ send: vi.fn(async (_email: string, _code: string) => {}) }));
+const mail = vi.hoisted(() => ({ send: vi.fn(async (email: string, code: string) => {}) }));
 
 vi.mock('../../../src/services/email.service.js', () => ({
   requireEmailConfiguration: () => {},
@@ -13,7 +11,6 @@ vi.mock('../../../src/services/email.service.js', () => ({
 }));
 
 let app: Express;
-let directory: string;
 let email = '';
 let cookie = '';
 let now = Date.now();
@@ -31,8 +28,6 @@ const post = (route: string, data: object) =>
 const lastCode = () => mail.send.mock.calls.at(-1)![1];
 
 beforeAll(async () => {
-  directory = await mkdtemp(path.join(os.tmpdir(), 'wylderness-recovery-'));
-  process.env.DATA_DIR = directory;
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(now);
   app = (await import('../../../src/app.js')).default;
@@ -53,19 +48,17 @@ beforeEach(async () => {
 
 afterAll(async () => {
   vi.useRealTimers();
-  await rm(directory, {
-    recursive: true,
-    force: true,
-  });
 });
 
 describe('email code recovery', () => {
   it('uses generic responses, HMAC-only storage and a resend cooldown', async () => {
     const known = await post('forgot-password', { email }).expect(200);
-    const unknown = await post('forgot-password', { email: 'unknown@example.com' }).expect(200);
+    const unknown = await post('forgot-password', { email: 'unknown@example.com' }).expect(
+      200,
+    );
     expect(known.body).toEqual(unknown.body);
     expect(mail.send).toHaveBeenCalledTimes(1);
-    const store = JSON.parse(await readFile(path.join(directory, 'auth.json'), 'utf8'));
+    const store = JSON.parse(await readDatabaseSnapshot());
     expect(store.passwordResets[0].codeHash).toHaveLength(64);
     expect(store.passwordResets[0].code).toBeUndefined();
     await post('forgot-password', { email }).expect(200);
@@ -108,7 +101,7 @@ describe('email code recovery', () => {
       confirmPassword: replacement,
     }).expect(400);
   });
-  it('locks a code after five attempts, including across disk reloads', async () => {
+  it('locks a code after five attempts, including across database reads', async () => {
     await post('forgot-password', { email }).expect(200);
     const code = lastCode();
     const wrong = code === '000000' ? '111111' : '000000';
@@ -126,10 +119,13 @@ describe('email code recovery', () => {
       password: replacement,
       confirmPassword: replacement,
     }).expect(400);
-    const store = JSON.parse(await readFile(path.join(directory, 'auth.json'), 'utf8'));
+    const store = JSON.parse(await readDatabaseSnapshot());
     expect(
-      store.passwordResets.find((item: { userId: string }) => item.userId === store.users.at(-1).id)
-        .attempts,
+      store.passwordResets.find(
+        (item: { userId: string }) =>
+          item.userId ===
+          store.users.find((user: { email: string }) => user.email === email).id,
+      ).attempts,
     ).toBe(5);
   });
   it('invalidates the previous code when a new code is issued', async () => {
@@ -139,10 +135,12 @@ describe('email code recovery', () => {
     vi.setSystemTime(now);
     await post('forgot-password', { email }).expect(200);
     const current = lastCode();
-    const store = JSON.parse(await readFile(path.join(directory, 'auth.json'), 'utf8'));
+    const store = JSON.parse(await readDatabaseSnapshot());
     expect(
       store.passwordResets.filter(
-        (item: { userId: string }) => item.userId === store.users.at(-1).id,
+        (item: { userId: string }) =>
+          item.userId ===
+          store.users.find((user: { email: string }) => user.email === email).id,
       ),
     ).toHaveLength(1);
     if (old !== current) {
@@ -179,10 +177,12 @@ describe('email code recovery', () => {
   it('reports SMTP failure and removes the undelivered code', async () => {
     mail.send.mockRejectedValueOnce(new Error('transport unavailable'));
     await post('forgot-password', { email }).expect(503);
-    const store = JSON.parse(await readFile(path.join(directory, 'auth.json'), 'utf8'));
+    const store = JSON.parse(await readDatabaseSnapshot());
     expect(
       store.passwordResets.some(
-        (item: { userId: string }) => item.userId === store.users.at(-1).id,
+        (item: { userId: string }) =>
+          item.userId ===
+          store.users.find((user: { email: string }) => user.email === email).id,
       ),
     ).toBe(false);
   });
@@ -196,9 +196,8 @@ describe('email code recovery', () => {
     expect(mail.send).toHaveBeenCalledTimes(5);
   });
   it('consumes a code only once under concurrent resets', async () => {
-    const { requestRecovery, resetPassword } = await import(
-      '../../../src/modules/auth/recovery.service.js'
-    );
+    const { requestRecovery, resetPassword } =
+      await import('../../../src/modules/auth/recovery.service.js');
     await requestRecovery(email);
     const code = lastCode();
     const results = await Promise.allSettled([
@@ -206,7 +205,9 @@ describe('email code recovery', () => {
       resetPassword(email, code, replacement),
     ]);
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
-    const store = JSON.parse(await readFile(path.join(directory, 'auth.json'), 'utf8'));
-    expect(store.users.at(-1).tokenVersion).toBe(1);
+    const store = JSON.parse(await readDatabaseSnapshot());
+    expect(
+      store.users.find((user: { email: string }) => user.email === email).tokenVersion,
+    ).toBe(1);
   });
 });

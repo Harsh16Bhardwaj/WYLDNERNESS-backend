@@ -18,7 +18,7 @@ const authLimiter = rateLimit({
   },
 });
 
-authRouter.use((_req, res, next) => {
+authRouter.use((req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
 });

@@ -11,6 +11,7 @@ export function getLaunchPrice(priceMinor: number, discountPercent: number) {
   ) {
     throw new Error('Invalid launch price input');
   }
+
   return {
     compareAtPriceMinor: priceMinor,
     priceMinor: Math.round((priceMinor * (100 - discountPercent)) / 100),

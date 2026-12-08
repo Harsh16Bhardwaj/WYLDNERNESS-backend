@@ -1,13 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
+import { prisma } from '../../../src/lib/prisma.js';
+import { readDatabaseSnapshot } from '../../helpers/database.js';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import type { Express } from 'express';
 import jwt from 'jsonwebtoken';
 
 let app: Express;
-let dataDir: string;
 let sessionCookie = '';
 
 const origin = 'http://localhost:5173';
@@ -21,16 +19,7 @@ const account = {
 };
 
 beforeAll(async () => {
-  dataDir = await mkdtemp(path.join(os.tmpdir(), 'wylderness-auth-'));
-  process.env.DATA_DIR = dataDir;
   app = (await import('../../../src/app.js')).default;
-});
-
-afterAll(async () => {
-  await rm(dataDir, {
-    recursive: true,
-    force: true,
-  });
 });
 
 describe('customer authentication', () => {
@@ -46,7 +35,7 @@ describe('customer authentication', () => {
     expect(response.body.data.email).toBe(account.email);
     expect(response.body.data.passwordHash).toBeUndefined();
     expect(response.body.data.password).toBeUndefined();
-    const store = JSON.parse(await readFile(path.join(dataDir, 'auth.json'), 'utf8'));
+    const store = JSON.parse(await readDatabaseSnapshot());
     expect(store.users[0].passwordHash).toMatch(/^\$2b\$12\$/);
     expect(store.users[0].passwordHash).not.toBe(account.password);
   });
@@ -66,7 +55,10 @@ describe('customer authentication', () => {
     expect(response.headers['cache-control']).toBe('no-store');
     expect(response.body.token).toBeUndefined();
     sessionCookie = cookie.split(';')[0]!;
-    const me = await request(app).get('/api/v1/auth/me').set('Cookie', sessionCookie).expect(200);
+    const me = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Cookie', sessionCookie)
+      .expect(200);
     expect(me.body.data).toEqual(response.body.data);
   });
 
@@ -171,16 +163,19 @@ describe('customer authentication', () => {
     expect(results.map((response) => response.status).sort()).toEqual([201, 409]);
   });
 
-  it('reloads stored accounts/sessions from disk and fails closed on malformed state', async () => {
-    const contents = await readFile(path.join(dataDir, 'auth.json'), 'utf8');
+  it('restores sessions after reconnecting and fails closed when the database read fails', async () => {
+    await prisma.$disconnect();
     await request(app).get('/api/v1/auth/me').set('Cookie', sessionCookie).expect(200);
-    await writeFile(path.join(dataDir, 'auth.json'), '{broken', 'utf8');
-    const response = await request(app)
-      .get('/api/v1/auth/me')
-      .set('Cookie', sessionCookie)
-      .expect(500);
-    expect(response.body.error.code).toBe('STORAGE_ERROR');
-    await writeFile(path.join(dataDir, 'auth.json'), contents, 'utf8');
+
+    const failure = vi
+      .spyOn(prisma.session, 'findFirst')
+      .mockRejectedValueOnce(new Error('Forced database failure'));
+    try {
+      await request(app).get('/api/v1/auth/me').set('Cookie', sessionCookie).expect(500);
+    } finally {
+      failure.mockRestore();
+    }
+    await request(app).get('/api/v1/auth/me').set('Cookie', sessionCookie).expect(200);
   });
 
   it('revokes the server session on logout, even if the old cookie is replayed', async () => {
@@ -195,7 +190,7 @@ describe('customer authentication', () => {
     await request(app).post('/api/v1/auth/logout').set('Origin', origin).send({}).expect(200);
   });
 
-  it('refuses ephemeral Vercel storage', async () => {
+  it('uses persistent database storage when running in a Vercel environment', async () => {
     process.env.VERCEL = '1';
     try {
       const response = await request(app)
@@ -205,8 +200,8 @@ describe('customer authentication', () => {
           email: account.email,
           password: account.password,
         })
-        .expect(503);
-      expect(response.body.error.code).toBe('STORAGE_NOT_CONFIGURED');
+        .expect(200);
+      expect(response.body.data.email).toBe(account.email);
     } finally {
       delete process.env.VERCEL;
     }
@@ -215,7 +210,10 @@ describe('customer authentication', () => {
   it('rate-limits repeated credential attempts', async () => {
     const statuses: number[] = [];
     for (let index = 0; index < 21; index++) {
-      const response = await request(app).post('/api/v1/auth/login').set('Origin', origin).send({});
+      const response = await request(app)
+        .post('/api/v1/auth/login')
+        .set('Origin', origin)
+        .send({});
       statuses.push(response.status);
     }
     expect(statuses).toContain(429);

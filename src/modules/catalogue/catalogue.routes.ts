@@ -5,16 +5,16 @@ import * as service from './catalogue.service.js';
 
 export const catalogueRouter = Router();
 
-catalogueRouter.use((_req, res, next) => {
+catalogueRouter.use((req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
 });
 
-catalogueRouter.get('/navigation', async (_req, res) => {
+catalogueRouter.get('/navigation', async (req, res) => {
   res.json({ data: await service.getNavigation() });
 });
 
-catalogueRouter.get('/categories', (_req, res) => {
+catalogueRouter.get('/categories', (req, res) => {
   res.json({ data: service.getCategories() });
 });
 

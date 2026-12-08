@@ -1,66 +1,54 @@
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { z } from 'zod';
 import { hashPassword } from './auth.service.js';
 import { env } from '../../config/env.js';
-import { mutateStore } from '../../repositories/auth.repository.js';
+import { prisma } from '../../lib/prisma.js';
 import { HttpError } from '../../utils/http-error.js';
 import { requireEmailConfiguration, sendRecoveryCode } from '../../services/email.service.js';
 
-const hmac = (value: string) =>
-  createHmac('sha256', env.RESET_HMAC_SECRET ?? env.JWT_SECRET)
-    .update(value)
-    .digest('hex');
+function hmac(value: string) {
+  const secret = env.RESET_HMAC_SECRET ?? env.JWT_SECRET;
+  return createHmac('sha256', secret).update(value).digest('hex');
+}
 
-// Store a keyed fingerprint, never the recovery code itself.
-const codeHash = (userId: string, code: string) => hmac(`password-reset:${userId}:${code}`);
-
-const invalidCode = () =>
-  new HttpError(
-    400,
-    'INVALID_RECOVERY_CODE',
-    'This code is invalid or expired. Request a new code and try again.',
-  );
+function codeHash(userId: string, code: string) {
+  return hmac(`password-reset:${userId}:${code}`);
+}
 
 export async function requestRecovery(email: string) {
   requireEmailConfiguration();
+  const key = hmac(`recovery-account:${email}`);
 
-  const issued = await mutateStore((store) => {
+  const issued = await prisma.$transaction(async (transaction) => {
+    // This per-account lock keeps resend/cooldown checks correct across server instances.
+    await transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
     const now = Date.now();
-    const key = hmac(`recovery-account:${email}`);
+    const history = await transaction.recoveryRequest.findUnique({ where: { key } });
+    const previousRequests = z.array(z.number()).parse(history?.timestamps ?? []);
+    const timestamps = previousRequests.filter((time) => time > now - 3_600_000);
+    const hourlyLimitReached = timestamps.length >= 5;
+    const cooldownActive = now - (timestamps.at(-1) ?? 0) < 60_000;
 
-    // Keep only the last hour of request history for each account.
-    store.recoveryRequests = store.recoveryRequests
-      .map((item) => ({
-        ...item,
-        timestamps: item.timestamps.filter((time) => time > now - 3_600_000),
-      }))
-      .filter((item) => item.timestamps.length);
-
-    let history = store.recoveryRequests.find((item) => item.key === key);
-    const hourlyLimitReached = history && history.timestamps.length >= 5;
-    const cooldownActive = history && now - (history.timestamps.at(-1) ?? 0) < 60_000;
-
-    // Return the same public response for throttled requests and unknown accounts.
     if (hourlyLimitReached || cooldownActive) {
       return null;
     }
 
-    if (!history) {
-      history = {
-        key,
-        timestamps: [],
-      };
-      store.recoveryRequests.push(history);
-    }
+    timestamps.push(now);
+    await transaction.recoveryRequest.upsert({
+      where: { key },
+      create: { key, timestamps },
+      update: { timestamps },
+    });
 
-    history.timestamps.push(now);
-
-    const user = store.users.find((item) => item.email === email);
+    const user = await transaction.user.findUnique({ where: { email } });
     if (!user) {
       return null;
     }
 
+    const previous = await transaction.passwordReset.findUnique({
+      where: { userId: user.id },
+    });
     let code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-    const previous = store.passwordResets.find((item) => item.userId === user.id);
     while (previous?.codeHash === codeHash(user.id, code)) {
       code = String(randomInt(0, 1_000_000)).padStart(6, '0');
     }
@@ -69,21 +57,16 @@ export async function requestRecovery(email: string) {
       id: randomUUID(),
       userId: user.id,
       codeHash: codeHash(user.id, code),
-      expiresAt: new Date(now + 600_000).toISOString(),
+      expiresAt: new Date(now + 600_000),
       attempts: 0,
-      createdAt: new Date(now).toISOString(),
+      createdAt: new Date(now),
     };
-
-    store.passwordResets = store.passwordResets.filter(
-      (item) => item.userId !== user.id && Date.parse(item.expiresAt) > now,
-    );
-    store.passwordResets.push(record);
-
-    return {
-      email: user.email,
-      code,
-      id: record.id,
-    };
+    await transaction.passwordReset.upsert({
+      where: { userId: user.id },
+      create: record,
+      update: record,
+    });
+    return { email: user.email, code, id: record.id };
   });
 
   if (!issued) {
@@ -93,10 +76,7 @@ export async function requestRecovery(email: string) {
   try {
     await sendRecoveryCode(issued.email, issued.code);
   } catch {
-    await mutateStore((store) => {
-      store.passwordResets = store.passwordResets.filter((item) => item.id !== issued.id);
-    });
-
+    await prisma.passwordReset.deleteMany({ where: { id: issued.id } });
     throw new HttpError(
       503,
       'EMAIL_DELIVERY_FAILED',
@@ -107,34 +87,43 @@ export async function requestRecovery(email: string) {
 
 export async function resetPassword(email: string, code: string, password: string) {
   const passwordHash = await hashPassword(password);
+  const key = hmac(`recovery-account:${email}`);
 
-  const success = await mutateStore((store) => {
-    const user = store.users.find((item) => item.email === email);
-    const reset = user && store.passwordResets.find((item) => item.userId === user.id);
+  const success = await prisma.$transaction(async (transaction) => {
+    await transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+    const user = await transaction.user.findUnique({ where: { email } });
+    const reset =
+      user && (await transaction.passwordReset.findUnique({ where: { userId: user.id } }));
 
-    if (!user || !reset || Date.parse(reset.expiresAt) <= Date.now() || reset.attempts >= 5) {
+    if (!user || !reset || reset.expiresAt.getTime() <= Date.now() || reset.attempts >= 5) {
       return false;
     }
 
-    reset.attempts += 1; // Returned failures are persisted, rather than thrown before the write.
+    // Commit failed attempts as well; throwing inside the transaction would undo them.
+    await transaction.passwordReset.update({
+      where: { id: reset.id },
+      data: { attempts: { increment: 1 } },
+    });
     const expected = Buffer.from(reset.codeHash, 'hex');
     const actual = Buffer.from(codeHash(user.id, code), 'hex');
-
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
       return false;
     }
 
-    // Replacing the password also invalidates every previous login and reset code.
-    user.passwordHash = passwordHash;
-    user.tokenVersion += 1;
-    user.updatedAt = new Date().toISOString();
-    store.sessions = store.sessions.filter((item) => item.userId !== user.id);
-    store.passwordResets = store.passwordResets.filter((item) => item.userId !== user.id);
-
+    await transaction.user.update({
+      where: { id: user.id },
+      data: { passwordHash, tokenVersion: { increment: 1 } },
+    });
+    await transaction.session.deleteMany({ where: { userId: user.id } });
+    await transaction.passwordReset.delete({ where: { id: reset.id } });
     return true;
   });
 
   if (!success) {
-    throw invalidCode();
+    throw new HttpError(
+      400,
+      'INVALID_RECOVERY_CODE',
+      'This code is invalid or expired. Request a new code and try again.',
+    );
   }
 }

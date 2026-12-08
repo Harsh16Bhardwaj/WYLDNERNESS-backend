@@ -31,57 +31,60 @@ export function matchesVariant(variant: EffectiveVariant, query: ProductQuery) {
 
 export async function getProducts(query: ProductQuery) {
   const inventory = await getCurrentInventory();
-  const tokens = normalizeSearch(query.q ?? '')
-    .split(/\s+/)
-    .filter(Boolean);
-  const looksLikeSku = /^WYLD-\d+-[A-Z0-9]+-[A-Z0-9-]+$/i.test(query.q ?? '');
-  const exact = looksLikeSku
-    ? getAllVariants().find((v) => v.sku.toUpperCase() === query.q!.toUpperCase())
+  const search = query.q ?? '';
+  const tokens = normalizeSearch(search).split(/\s+/).filter(Boolean);
+  const looksLikeSku = /^WYLD-\d+-[A-Z0-9]+-[A-Z0-9-]+$/i.test(search);
+  const exactVariant = looksLikeSku
+    ? getAllVariants().find((variant) => variant.sku.toUpperCase() === search.toUpperCase())
     : undefined;
 
-  if (looksLikeSku && !exact) {
-    return {
-      items: [],
-      totalItems: 0,
-    };
+  if (looksLikeSku && !exactVariant) {
+    return { items: [], totalItems: 0 };
   }
 
   const category = query.category ? getCategoryBySlug(query.category) : null;
-  const items = getAllProducts()
-    .filter((product) => product.status === 'active')
-    .flatMap((product) => {
-      if (exact && exact.productId !== product.id) {
-        return [];
-      }
-      if (!exact && tokens.some((token) => !product.searchText.includes(token))) {
-        return [];
-      }
-      if (query.collectionGroup && product.collectionGroup !== query.collectionGroup) {
-        return [];
-      }
-      if (category && product.categoryId !== category.id) {
-        return [];
-      }
-      if (
-        query.activity.length &&
-        !query.activity.some((value) => product.personalization.activities.includes(value))
-      ) {
-        return [];
-      }
-      if (query.quick && product.badge !== (query.quick === 'new' ? 'New' : 'Archive offer')) {
-        return [];
-      }
-      const matching = effectiveVariants(product, inventory).filter(
-        (variant) => (!exact || variant.id === exact.id) && matchesVariant(variant, query),
-      );
+  const items = [];
 
-      return matching.length ? [toProductSummary(product, matching)] : [];
+  for (const product of getAllProducts()) {
+    if (product.status !== 'active') {
+      continue;
+    }
+    if (exactVariant && exactVariant.productId !== product.id) {
+      continue;
+    }
+    if (!exactVariant && tokens.some((token) => !product.searchText.includes(token))) {
+      continue;
+    }
+    if (query.collectionGroup && product.collectionGroup !== query.collectionGroup) {
+      continue;
+    }
+    if (category && product.categoryId !== category.id) {
+      continue;
+    }
+    if (
+      query.activity.length &&
+      !query.activity.some((activity) => product.personalization.activities.includes(activity))
+    ) {
+      continue;
+    }
+
+    const expectedBadge = query.quick === 'new' ? 'New' : 'Archive offer';
+    if (query.quick && product.badge !== expectedBadge) {
+      continue;
+    }
+
+    // All selected filters must match the same size/colour variant.
+    const matchingVariants = effectiveVariants(product, inventory).filter((variant) => {
+      const matchesSku = !exactVariant || variant.id === exactVariant.id;
+      return matchesSku && matchesVariant(variant, query);
     });
 
-  return {
-    items,
-    totalItems: items.length,
-  };
+    if (matchingVariants.length) {
+      items.push(toProductSummary(product, matchingVariants));
+    }
+  }
+
+  return { items, totalItems: items.length };
 }
 
 export async function getProduct(slug: string) {
@@ -96,75 +99,100 @@ export async function getProduct(slug: string) {
 
 export async function getNavigation() {
   const inventory = await getCurrentInventory();
-  const active = getAllProducts().filter((p) => p.status === 'active');
-  return {
-    groups: (['wear', 'carry', 'dwell'] as const).map((group) => ({
-      id: group,
-      name: group.toUpperCase(),
-      categories: getAllCategories()
-        .filter((category) =>
-          active.some((p) => p.collectionGroup === group && p.categoryId === category.id),
-        )
-        .sort((a, b) => a.sortOrder - b.sortOrder)
-        .map((category) => ({
-          id: category.id,
-          slug: category.slug,
-          name: category.name,
-          products: active
-            .filter((p) => p.collectionGroup === group && p.categoryId === category.id)
-            .map((product) => ({
-              id: product.id,
-              slug: product.slug,
-              name: product.name,
-              startingPriceMinor: Math.min(
-                ...effectiveVariants(product, inventory).map((v) => v.priceMinor),
-              ),
-            })),
-        })),
-    })),
-  };
+  const activeProducts = getAllProducts().filter((product) => product.status === 'active');
+  const groups = [];
+
+  for (const group of ['wear', 'carry', 'dwell'] as const) {
+    const categories = [];
+    const sortedCategories = [...getAllCategories()].sort(
+      (first, second) => first.sortOrder - second.sortOrder,
+    );
+
+    for (const category of sortedCategories) {
+      const categoryProducts = activeProducts.filter(
+        (product) => product.collectionGroup === group && product.categoryId === category.id,
+      );
+      if (!categoryProducts.length) {
+        continue;
+      }
+
+      const products = categoryProducts.map((product) => {
+        const prices = effectiveVariants(product, inventory).map(
+          (variant) => variant.priceMinor,
+        );
+        return {
+          id: product.id,
+          slug: product.slug,
+          name: product.name,
+          startingPriceMinor: Math.min(...prices),
+        };
+      });
+
+      categories.push({ id: category.id, slug: category.slug, name: category.name, products });
+    }
+
+    groups.push({ id: group, name: group.toUpperCase(), categories });
+  }
+
+  return { groups };
 }
 
 export function getCategories() {
-  const products = getAllProducts().filter((p) => p.status === 'active');
+  const products = getAllProducts().filter((product) => product.status === 'active');
   const variants = getAllVariants();
   const prices = variants.map(
-    (v) => getLaunchPrice(v.priceMinor, getDiscountPercent(v.productId)).priceMinor,
+    (variant) =>
+      getLaunchPrice(variant.priceMinor, getDiscountPercent(variant.productId)).priceMinor,
   );
-  return {
-    collectionGroups: (['wear', 'carry', 'dwell'] as const).map((id) => ({
-      id,
-      name: id.toUpperCase(),
-      productCount: products.filter((p) => p.collectionGroup === id).length,
-    })),
-    categories: getAllCategories().flatMap((category) => {
-      const members = products.filter((p) => p.categoryId === category.id);
-      return [...new Set(members.map((p) => p.collectionGroup))].map((group) => ({
+  const categories = [];
+
+  for (const category of getAllCategories()) {
+    const categoryProducts = products.filter((product) => product.categoryId === category.id);
+    const groups = new Set(categoryProducts.map((product) => product.collectionGroup));
+
+    for (const group of groups) {
+      const groupProducts = categoryProducts.filter(
+        (product) => product.collectionGroup === group,
+      );
+      const sizes = new Set<string>();
+
+      for (const product of groupProducts) {
+        for (const variant of getVariantsByProductId(product.id)) {
+          sizes.add(variant.options.size);
+        }
+      }
+
+      categories.push({
         id: category.id,
         slug: category.slug,
         name: category.name,
         collectionGroup: group,
-        productCount: members.filter((p) => p.collectionGroup === group).length,
-        sizes: [
-          ...new Set(
-            members
-              .filter((p) => p.collectionGroup === group)
-              .flatMap((p) => getVariantsByProductId(p.id).map((v) => v.options.size)),
-          ),
-        ],
-      }));
-    }),
+        productCount: groupProducts.length,
+        sizes: [...sizes],
+      });
+    }
+  }
+
+  const colorNames = [...new Set(variants.map((variant) => variant.options.color))];
+  const colors = colorNames.map((color) => ({
+    value: color,
+    label: color.charAt(0).toUpperCase() + color.slice(1),
+    hex: variants.find((variant) => variant.options.color === color)!.colorHex,
+  }));
+
+  return {
+    collectionGroups: (['wear', 'carry', 'dwell'] as const).map((group) => ({
+      id: group,
+      name: group.toUpperCase(),
+      productCount: products.filter((product) => product.collectionGroup === group).length,
+    })),
+    categories,
     filterOptions: {
-      colors: [...new Set(variants.map((v) => v.options.color))].map((value) => ({
-        value,
-        label: value.charAt(0).toUpperCase() + value.slice(1),
-        hex: variants.find((v) => v.options.color === value)!.colorHex,
-      })),
-      activities: [...new Set(products.flatMap((p) => p.personalization.activities))],
-      priceRangeMinor: {
-        min: Math.min(...prices),
-        max: Math.max(...prices),
-      },
+      colors,
+      activities: [
+        ...new Set(products.flatMap((product) => product.personalization.activities)),
+      ],
+      priceRangeMinor: { min: Math.min(...prices), max: Math.max(...prices) },
     },
   };
 }

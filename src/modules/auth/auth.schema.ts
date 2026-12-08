@@ -11,7 +11,10 @@ export const emailSchema = z
 export const passwordSchema = z
   .string()
   .min(8, 'Use at least 8 characters.')
-  .refine((value) => Buffer.byteLength(value, 'utf8') <= 72, 'Use no more than 72 UTF-8 bytes.');
+  .refine(
+    (value) => Buffer.byteLength(value, 'utf8') <= 72,
+    'Use no more than 72 UTF-8 bytes.',
+  );
 
 const name = z.string().trim().min(1, 'Enter your name.').max(80);
 

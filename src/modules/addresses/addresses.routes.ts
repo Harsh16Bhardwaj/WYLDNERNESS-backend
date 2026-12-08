@@ -1,88 +1,108 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { authenticate } from '../../middleware/authenticate.js';
-import { mutateStore, readStore } from '../../repositories/auth.repository.js';
+import { prisma } from '../../lib/prisma.js';
 import { HttpError } from '../../utils/http-error.js';
-import { addressInputSchema } from '../commerce/commerce.schema.js';
+import { addressInputSchema, addressSchema } from '../commerce/commerce.schema.js';
 
 export const addressesRouter = Router();
 addressesRouter.use(authenticate);
-addressesRouter.use((_req, res, next) => {
+addressesRouter.use((req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
 });
 
 addressesRouter.get('/', async (req, res) => {
-  const store = await readStore();
-  res.json({ data: store.addresses.filter((address) => address.userId === req.user!.id) });
+  const rows = await prisma.address.findMany({
+    where: { userId: req.user!.id },
+    orderBy: { id: 'asc' },
+  });
+  res.json({ data: rows.map((row) => addressSchema.parse(row)) });
 });
 
 addressesRouter.post('/', async (req, res) => {
   const input = addressInputSchema.parse(req.body);
-  const address = await mutateStore((store) => {
-    const own = store.addresses.filter((address) => address.userId === req.user!.id);
-    if (own.length >= 20) {
+  const userId = req.user!.id;
+
+  const address = await prisma.$transaction(async (transaction) => {
+    // Serialize address edits for this account, including the first/default address.
+    await transaction.$queryRaw`SELECT id FROM "User" WHERE id = ${userId}::uuid FOR UPDATE`;
+    const count = await transaction.address.count({ where: { userId } });
+    if (count >= 20) {
       throw new HttpError(400, 'ADDRESS_LIMIT', 'Save at most 20 addresses.');
     }
-    const isDefault = input.isDefault || own.length === 0;
+
+    const isDefault = input.isDefault || count === 0;
     if (isDefault) {
-      own.forEach((address) => {
-        address.isDefault = false;
+      await transaction.address.updateMany({
+        where: { userId, isDefault: true },
+        data: { isDefault: false },
       });
     }
-    const created = {
-      ...input,
-      isDefault,
-      id: randomUUID(),
-      userId: req.user!.id,
-    };
-    store.addresses.push(created);
-    return created;
+
+    return transaction.address.create({
+      data: { ...input, isDefault, id: randomUUID(), userId },
+    });
   });
-  res.status(201).json({ data: address });
+
+  res.status(201).json({ data: addressSchema.parse(address) });
 });
 
 addressesRouter.patch('/:id', async (req, res) => {
   const input = addressInputSchema.partial().parse(req.body);
-  // Zod defaults help creation; PATCH changes only fields actually supplied.
-  const updates = Object.fromEntries(
-    Object.entries(input).filter(([key]) => Object.hasOwn(req.body, key)),
-  );
-  const address = await mutateStore((store) => {
-    const current = store.addresses.find(
-      (address) => address.id === req.params.id && address.userId === req.user!.id,
-    );
+  // Creation defaults must not erase optional fields omitted from a PATCH request.
+  const suppliedFields = Object.entries(input).filter(([key]) => Object.hasOwn(req.body, key));
+  const updates = Object.fromEntries(suppliedFields);
+  const userId = req.user!.id;
+  const id = z.uuid().parse(req.params.id);
+
+  const address = await prisma.$transaction(async (transaction) => {
+    await transaction.$queryRaw`SELECT id FROM "User" WHERE id = ${userId}::uuid FOR UPDATE`;
+    const current = await transaction.address.findFirst({ where: { id, userId } });
     if (!current) {
       throw new HttpError(404, 'ADDRESS_NOT_FOUND', 'This address could not be found.');
     }
+
     if (input.isDefault) {
-      store.addresses
-        .filter((address) => address.userId === req.user!.id)
-        .forEach((address) => {
-          address.isDefault = false;
-        });
+      await transaction.address.updateMany({
+        where: { userId, isDefault: true },
+        data: { isDefault: false },
+      });
     }
-    Object.assign(current, updates);
-    return current;
+
+    return transaction.address.update({ where: { id }, data: updates });
   });
-  res.json({ data: address });
+
+  res.json({ data: addressSchema.parse(address) });
 });
 
 addressesRouter.delete('/:id', async (req, res) => {
-  await mutateStore((store) => {
-    const current = store.addresses.find(
-      (address) => address.id === req.params.id && address.userId === req.user!.id,
-    );
+  const userId = req.user!.id;
+  const id = z.uuid().parse(req.params.id);
+
+  await prisma.$transaction(async (transaction) => {
+    await transaction.$queryRaw`SELECT id FROM "User" WHERE id = ${userId}::uuid FOR UPDATE`;
+    const current = await transaction.address.findFirst({ where: { id, userId } });
     if (!current) {
       throw new HttpError(404, 'ADDRESS_NOT_FOUND', 'This address could not be found.');
     }
-    store.addresses = store.addresses.filter((address) => address.id !== current.id);
+    await transaction.address.delete({ where: { id } });
+
     if (current.isDefault) {
-      const fallback = store.addresses.find((address) => address.userId === req.user!.id);
+      const fallback = await transaction.address.findFirst({
+        where: { userId },
+        orderBy: { id: 'asc' },
+      });
+
       if (fallback) {
-        fallback.isDefault = true;
+        await transaction.address.update({
+          where: { id: fallback.id },
+          data: { isDefault: true },
+        });
       }
     }
   });
+
   res.json({ data: { message: 'Address removed.' } });
 });

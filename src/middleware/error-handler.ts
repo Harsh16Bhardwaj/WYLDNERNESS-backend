@@ -2,11 +2,12 @@ import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { HttpError } from '../utils/http-error.js';
 import { ZodError } from 'zod';
 
-export const notFound: RequestHandler = (_req, _res, next) => {
+// Express passes next as the third argument, even when req/res are unused here.
+export const notFound: RequestHandler = (req, res, next) => {
   next(new HttpError(404, 'NOT_FOUND', 'The requested route was not found.'));
 };
 
-export const errorHandler: ErrorRequestHandler = (error: unknown, _req, res, next) => {
+export const errorHandler: ErrorRequestHandler = (error: unknown, req, res, next) => {
   if (res.headersSent) {
     next(error);
     return;
@@ -71,7 +72,10 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, _req, res, nex
   }
 
   // Avoid logging request bodies, cookies or error messages that may contain private input.
-  console.error('Unhandled request error:', error instanceof Error ? error.name : 'UnknownError');
+  console.error(
+    'Unhandled request error:',
+    error instanceof Error ? error.name : 'UnknownError',
+  );
   res.status(500).json({
     error: {
       code: 'INTERNAL_ERROR',

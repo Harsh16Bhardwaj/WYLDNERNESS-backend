@@ -20,7 +20,9 @@ export const preferencesSchema = z
     seasons: choices(allowed('seasons')),
     conditions: choices(allowed('conditions')),
     tripDuration: choices(allowed('tripDuration')),
-    collectionGroups: choices([...new Set(products.map((product) => product.collectionGroup))]),
+    collectionGroups: choices([
+      ...new Set(products.map((product) => product.collectionGroup)),
+    ]),
     experienceLevel: z.enum(['beginner', 'occasional', 'regular', 'experienced']).nullable(),
   })
   .strict();

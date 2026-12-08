@@ -33,7 +33,9 @@ const productQuerySchema = z
     q: z.string().trim().max(120).optional(),
     color: list([...new Set(variants.map((v) => v.options.color))]),
     size: list([...new Set(variants.map((v) => v.options.size))]),
-    activity: list([...new Set(getAllProducts().flatMap((p) => p.personalization.activities))]),
+    activity: list([
+      ...new Set(getAllProducts().flatMap((p) => p.personalization.activities)),
+    ]),
     minPrice: price,
     maxPrice: price,
     inStock: z
@@ -51,6 +53,7 @@ function toFilterArray(value: unknown) {
   if (value === undefined) {
     return [];
   }
+
   return Array.isArray(value) ? value : [value];
 }
 
@@ -77,7 +80,8 @@ export function parseProductQuery(input: Record<string, unknown>): ProductQuery 
     const category = getAllCategories().find((category) => category.slug === query.category)!;
     const belongsToGroup = getAllProducts().some(
       (product) =>
-        product.categoryId === category.id && product.collectionGroup === query.collectionGroup,
+        product.categoryId === category.id &&
+        product.collectionGroup === query.collectionGroup,
     );
 
     if (!belongsToGroup) {
@@ -86,7 +90,12 @@ export function parseProductQuery(input: Record<string, unknown>): ProductQuery 
   }
 
   if (Object.keys(fields).length) {
-    throw new HttpError(400, 'VALIDATION_ERROR', 'Please correct the highlighted fields.', fields);
+    throw new HttpError(
+      400,
+      'VALIDATION_ERROR',
+      'Please correct the highlighted fields.',
+      fields,
+    );
   }
 
   return query;

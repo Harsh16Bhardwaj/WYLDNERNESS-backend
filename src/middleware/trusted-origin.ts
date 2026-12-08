@@ -2,7 +2,7 @@ import type { RequestHandler } from 'express';
 import { env } from '../config/env.js';
 import { HttpError } from '../utils/http-error.js';
 
-export const trustedOrigin: RequestHandler = (req, _res, next) => {
+export const trustedOrigin: RequestHandler = (req, res, next) => {
   if (
     !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
     req.get('origin') !== env.FRONTEND_ORIGIN

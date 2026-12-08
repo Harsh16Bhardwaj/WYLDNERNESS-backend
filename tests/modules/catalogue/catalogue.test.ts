@@ -1,7 +1,6 @@
+import { prisma } from '../../../src/lib/prisma.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import path from 'node:path';
-import os from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import request from 'supertest';
 import type { Express } from 'express';
@@ -13,7 +12,6 @@ import {
 } from '../../../src/modules/catalogue/catalogue.repository.js';
 
 let app: Express;
-let directory: string;
 let checksum: string;
 
 const source = new URL('../../../data/seed/catalog.json', import.meta.url);
@@ -24,18 +22,12 @@ const hash = async () =>
     .digest('hex');
 
 beforeAll(async () => {
-  directory = await mkdtemp(path.join(os.tmpdir(), 'wylderness-catalogue-'));
-  process.env.DATA_DIR = directory;
   checksum = await hash();
   app = (await import('../../../src/app.js')).default;
 });
 
 afterAll(async () => {
   expect(await hash()).toBe(checksum);
-  await rm(directory, {
-    recursive: true,
-    force: true,
-  });
 });
 
 const list = (query = '') => request(app).get(`/api/v1/products${query}`);
@@ -52,19 +44,20 @@ describe('catalogue API', () => {
   });
   it('derives category/group counts, canonical sizes and colors', async () => {
     const { body } = await request(app).get('/api/v1/categories').expect(200);
-    expect(body.data.collectionGroups.map((g: { productCount: number }) => g.productCount)).toEqual(
-      [8, 9, 7],
-    );
+    expect(
+      body.data.collectionGroups.map((g: { productCount: number }) => g.productCount),
+    ).toEqual([8, 9, 7]);
     expect(body.data.categories).toHaveLength(15);
     expect(body.data.filterOptions.colors).toHaveLength(5);
-    expect(body.data.categories.find((c: { slug: string }) => c.slug === 'footwear').sizes).toEqual(
-      ['UK6', 'UK7', 'UK8', 'UK9', 'UK10', 'UK11'],
-    );
+    expect(
+      body.data.categories.find((c: { slug: string }) => c.slug === 'footwear').sizes,
+    ).toEqual(['UK6', 'UK7', 'UK8', 'UK9', 'UK10', 'UK11']);
     expect(body.data.filterOptions.activities).toHaveLength(19);
   });
   it('uses the same effective price in navigation, detail and unfiltered summaries', async () => {
     const nav = (await request(app).get('/api/v1/navigation').expect(200)).body.data;
-    const detail = (await request(app).get('/api/v1/products/strata-shell').expect(200)).body.data;
+    const detail = (await request(app).get('/api/v1/products/strata-shell').expect(200)).body
+      .data;
     const summary = (await list('?q=strata').expect(200)).body.data.items[0];
     const products = nav.groups.flatMap(
       (g: {
@@ -83,12 +76,13 @@ describe('catalogue API', () => {
     expect(summary.startingPriceMinor).toBe(detail.startingPriceMinor);
   });
   it('resolves detail galleries/variants and returns 404 for an unknown product', async () => {
-    const detail = (await request(app).get('/api/v1/products/strata-shell').expect(200)).body.data;
+    const detail = (await request(app).get('/api/v1/products/strata-shell').expect(200)).body
+      .data;
     expect(detail.variants).toHaveLength(10);
     expect(detail.galleryByColor.obsidian).toHaveLength(7);
-    expect(detail.galleryByColor.lichen.every((a: { color: string }) => a.color === 'lichen')).toBe(
-      true,
-    );
+    expect(
+      detail.galleryByColor.lichen.every((a: { color: string }) => a.color === 'lichen'),
+    ).toBe(true);
     expect(detail.variants[0].availableStock).toBe(2);
     expect(detail.variants[0].compareAtPriceMinor).toBe(1290000);
     await request(app).get('/api/v1/products/not-a-product').expect(404);
@@ -106,15 +100,17 @@ describe('catalogue API', () => {
     const result = (await list('?q=wyld-01-lic-l').expect(200)).body.data;
     expect(result.totalItems).toBe(1);
     expect(result.items[0].matchingVariantIds).toEqual(['wyld-01-lichen-l']);
-    expect((await list('?q=WYLD-01-LIC-L&color=obsidian').expect(200)).body.data.totalItems).toBe(
-      0,
-    );
+    expect(
+      (await list('?q=WYLD-01-LIC-L&color=obsidian').expect(200)).body.data.totalItems,
+    ).toBe(0);
     expect((await list('?q=WYLD-01-ZZZ-L').expect(200)).body.data.totalItems).toBe(0);
   });
   it('supports empty/literal queries and honest empty results', async () => {
     expect((await list('?q=').expect(200)).body.data.totalItems).toBe(24);
     await list('?q=%5B%28.*').expect(200);
-    expect((await list('?q=no-such-unicorn-equipment').expect(200)).body.data.items).toEqual([]);
+    expect((await list('?q=no-such-unicorn-equipment').expect(200)).body.data.items).toEqual(
+      [],
+    );
   });
   it('filters scope, activities and canonical quick badges', async () => {
     expect((await list('?collectionGroup=wear').expect(200)).body.data.totalItems).toBe(8);
@@ -129,20 +125,25 @@ describe('catalogue API', () => {
   });
   it('combines variant filters against one SKU and parses false literally', async () => {
     expect(
-      (await list('?q=strata&color=lichen&size=M&inStock=true').expect(200)).body.data.totalItems,
+      (await list('?q=strata&color=lichen&size=M&inStock=true').expect(200)).body.data
+        .totalItems,
     ).toBe(0);
     expect(
-      (await list('?q=strata&color=lichen&size=M&inStock=false').expect(200)).body.data.totalItems,
+      (await list('?q=strata&color=lichen&size=M&inStock=false').expect(200)).body.data
+        .totalItems,
     ).toBe(1);
     const result = (
-      await list('?q=strata&color=lichen&color=obsidian&size=M&size=L&inStock=true').expect(200)
+      await list('?q=strata&color=lichen&color=obsidian&size=M&size=L&inStock=true').expect(
+        200,
+      )
     ).body.data;
     expect(result.totalItems).toBe(1);
     expect(result.items[0].matchingVariantIds).not.toContain('wyld-01-lichen-m');
     expect((await list('?inStock=false').expect(200)).body.data.totalItems).toBe(24);
   });
   it('uses matching promotional variant prices with corresponding reference prices', async () => {
-    const result = (await list('?q=source%20flask&size=1000ML').expect(200)).body.data.items[0];
+    const result = (await list('?q=source%20flask&size=1000ML').expect(200)).body.data
+      .items[0];
     const seed = getAllVariants().find((v) => v.id === result.matchingVariantIds[0])!;
     const expected = getLaunchPrice(seed.priceMinor, getDiscountPercent(seed.productId));
     expect(result.startingPriceMinor).toBe(expected.priceMinor);
@@ -156,9 +157,9 @@ describe('catalogue API', () => {
     ).toBe(0);
     expect(
       (
-        await list(`?q=source%20flask&size=1000ML&minPrice=${expected.priceMinor / 100}`).expect(
-          200,
-        )
+        await list(
+          `?q=source%20flask&size=1000ML&minPrice=${expected.priceMinor / 100}`,
+        ).expect(200)
       ).body.data.totalItems,
     ).toBe(1);
   });
@@ -178,8 +179,9 @@ describe('catalogue API', () => {
     expect(response.body.error.code).toBe('VALIDATION_ERROR');
   });
   it('aggregates actual sample review records with explicit fictional status', async () => {
-    const result = (await request(app).get('/api/v1/products/strata-shell/reviews').expect(200))
-      .body.data;
+    const result = (
+      await request(app).get('/api/v1/products/strata-shell/reviews').expect(200)
+    ).body.data;
     expect(result.reviews.length).toBeGreaterThanOrEqual(3);
     expect(
       result.reviews.every(
@@ -191,18 +193,18 @@ describe('catalogue API', () => {
     expect(summarizeReviews([]).average).toBeNull();
   });
   it('reads current private inventory instead of stale seed summaries', async () => {
-    const inventory = Object.fromEntries(getAllVariants().map((v) => [v.id, v.availableStock]));
-    inventory['wyld-24-obsidian-one'] = 0;
-    await writeFile(
-      path.join(directory, 'inventory.json'),
-      JSON.stringify({
-        schemaVersion: 1,
-        inventory,
-      }),
+    const inventory = Object.fromEntries(
+      getAllVariants().map((v) => [v.id, v.availableStock]),
     );
+    inventory['wyld-24-obsidian-one'] = 0;
+    await prisma.inventory.update({
+      where: { variantId: 'wyld-24-obsidian-one' },
+      data: { quantity: 0 },
+    });
     const result = (await list('?q=plateau&inStock=true').expect(200)).body.data;
     expect(result.totalItems).toBe(0);
-    const detail = (await request(app).get('/api/v1/products/plateau-table').expect(200)).body.data;
+    const detail = (await request(app).get('/api/v1/products/plateau-table').expect(200)).body
+      .data;
     expect(detail.availability).toBe('out_of_stock');
   });
 });
@@ -217,7 +219,9 @@ describe('launch pricing', () => {
         const result = getLaunchPrice(variant.priceMinor, percent);
         expect(Number.isInteger(result.priceMinor)).toBe(true);
         expect(result.compareAtPriceMinor).toBe(variant.priceMinor);
-        expect(result.priceMinor).toBe(Math.round((variant.priceMinor * (100 - percent)) / 100));
+        expect(result.priceMinor).toBe(
+          Math.round((variant.priceMinor * (100 - percent)) / 100),
+        );
       }
     }
   });

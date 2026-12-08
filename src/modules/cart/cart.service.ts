@@ -1,12 +1,11 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { env } from '../../config/env.js';
 import { HttpError } from '../../utils/http-error.js';
-import type { AuthStore } from '../../repositories/auth.repository.js';
 import { getAllVariants, getProductById } from '../catalogue/catalogue.repository.js';
 import { getDiscountPercent, getLaunchPrice } from '../catalogue/pricing.js';
 import type { CartRequest } from '../commerce/commerce.schema.js';
 import type { CartIssue, CartQuote, QuoteItem } from '../commerce/commerce.types.js';
-import { evaluateCoupon } from '../coupons/coupons.service.js';
+import { evaluateCoupon, type CouponHistory } from '../coupons/coupons.service.js';
 
 export const deliveryRule = {
   freeFromMinor: 500000,
@@ -40,7 +39,7 @@ function signature(quote: CartQuote, userId: string | undefined, expiresAt: stri
 
 export function buildCartQuote(
   input: CartRequest,
-  store: AuthStore,
+  history: CouponHistory,
   inventory: Record<string, number>,
   userId?: string,
 ): CartQuote {
@@ -115,8 +114,13 @@ export function buildCartQuote(
     (sum, item) => sum + item.originalUnitPriceMinor * item.quantity,
     0,
   );
-  const subtotalMinor = items.reduce((sum, item) => sum + item.unitPriceMinor * item.quantity, 0);
-  const offer = input.couponCode ? evaluateCoupon(input.couponCode, items, store, userId) : null;
+  const subtotalMinor = items.reduce(
+    (sum, item) => sum + item.unitPriceMinor * item.quantity,
+    0,
+  );
+  const offer = input.couponCode
+    ? evaluateCoupon(input.couponCode, items, history, userId)
+    : null;
 
   if (offer && !offer.eligible) {
     issues.push({
